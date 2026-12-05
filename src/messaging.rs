@@ -15,6 +15,7 @@ pub enum DaemonMessage {
 	Info,
 	Apply { name: String },
 	Restore,
+	Reload,
 }
 
 pub fn socket_addr() -> io::Result<SocketAddr> {

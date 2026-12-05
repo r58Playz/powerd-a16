@@ -118,6 +118,9 @@ async fn handle_connection(mut stream: UnixStream, profile_tx: ProfileStateSende
 					.context("failed to send response")?;
 			}
 		}
+		DaemonMessage::Reload => {
+			let _ = profile_tx.notify_profile_dir_changed();
+		}
 	}
 
 	Ok(())

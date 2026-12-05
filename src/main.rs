@@ -30,6 +30,8 @@ enum Cli {
 		/// Configuration name
 		name: String,
 	},
+	/// Reload profiles
+	Reload,
 	/// Restore automatic profile management
 	Restore,
 	/// Dump current info as a configuration
@@ -44,7 +46,7 @@ enum Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
 	env_logger::builder()
-		.filter_level(LevelFilter::Debug)
+		.filter_level(LevelFilter::Trace)
 		.parse_default_env()
 		.init();
 
@@ -54,6 +56,7 @@ async fn main() -> Result<()> {
 		Cli::Info => send_message(DaemonMessage::Info)?,
 		Cli::Apply { name } => send_message(DaemonMessage::Apply { name })?,
 		Cli::Restore => send_message(DaemonMessage::Restore)?,
+		Cli::Reload => send_message(DaemonMessage::Reload)?,
 		Cli::Daemon { config } => {
 			run(config).await?;
 		}

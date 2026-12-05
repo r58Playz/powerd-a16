@@ -134,7 +134,7 @@ async fn fans_task(
 		prev: Option<&[f64]>,
 	) -> Result<Vec<f64>> {
 		const RISING_FILTER: f64 = 0.8;
-		const LOWERING_FILTER: f64 = 0.3;
+		const LOWERING_FILTER: f64 = 0.1;
 
 		let mut temp_list = Vec::with_capacity(regions.len());
 		let mut fan_pwm = 0u8;
