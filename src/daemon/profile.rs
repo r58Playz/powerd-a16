@@ -66,6 +66,7 @@ enum ProfileThreadCommand {
 	ProfileDirChanged,
 	BatteryStateChanged(BatteryState),
 	GetState(oneshot::Sender<ProfileTaskState>),
+	TakePpdState(oneshot::Sender<PpdState>),
 	CreateHold(ProfileRef, oneshot::Sender<Result<usize>>),
 	RemoveHolds(Vec<usize>, oneshot::Sender<Result<()>>),
 	SetManualProfile(Option<ProfileRef>, oneshot::Sender<Result<()>>),
@@ -77,6 +78,12 @@ pub struct ProfileTaskState {
 	pub manual: Option<ProfileRef>,
 	pub battery_state: BatteryState,
 	pub battery_state_profile: ProfileRef,
+}
+
+pub(super) struct PpdState {
+	pub active_profile: PpdProfile,
+	pub profile_changes: Vec<PpdProfile>,
+	pub hold_ids: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -100,6 +107,7 @@ pub struct ProfileState {
 	manual: Option<ProfileRef>,
 	battery_state: BatteryState,
 	active_ppd: Option<PpdProfile>,
+	ppd_changes: Vec<PpdProfile>,
 	fans: A16FanControl,
 
 	rx: mpsc::UnboundedReceiver<ProfileThreadCommand>,
@@ -131,6 +139,7 @@ impl ProfileState {
 			manual: None,
 			battery_state: BatteryState::PluggedIn,
 			active_ppd: None,
+			ppd_changes: Vec::new(),
 			fans: A16FanControl::start(),
 
 			rx,
@@ -216,8 +225,23 @@ impl ProfileState {
 		Ok(self.ppd_name(reference, profile))
 	}
 
+	fn active_ppd_profile(&self) -> PpdProfile {
+		self.active_ppd.unwrap_or(PpdProfile::Balanced)
+	}
+
+	fn set_active_ppd(&mut self, profile: Option<PpdProfile>) {
+		let previous = self.active_ppd_profile();
+		self.active_ppd = profile;
+		let active = self.active_ppd_profile();
+		// The watch channel can coalesce wake-ups, so retain each transition for PPD.
+		if active != previous {
+			self.ppd_changes.push(active);
+		}
+	}
+
 	async fn apply_effective_profile(&mut self) -> Result<()> {
-		self.active_ppd = self.apply_profile(self.effective_profile()).await?;
+		let profile = self.apply_profile(self.effective_profile()).await?;
+		self.set_active_ppd(profile);
 		Ok(())
 	}
 
@@ -316,6 +340,16 @@ impl ProfileState {
 						battery_state_profile: self.battery_state_profile(self.battery_state).clone(),
 					});
 				}
+				ProfileThreadCommand::TakePpdState(tx) => {
+					let state = PpdState {
+						active_profile: self.active_ppd_profile(),
+						profile_changes: std::mem::take(&mut self.ppd_changes),
+						hold_ids: self.holds.iter().map(|hold| hold.id).collect(),
+					};
+					if let Err(state) = tx.send(state) {
+						self.ppd_changes = state.profile_changes;
+					}
+				}
 				ProfileThreadCommand::CreateHold(profile, tx) => {
 					let ret = try {
 						let priority = self
@@ -368,7 +402,7 @@ impl ProfileState {
 						Ok(ppd) => {
 							self.holds.clear();
 							self.manual = profile;
-							self.active_ppd = ppd;
+							self.set_active_ppd(ppd);
 							self.tx.send_replace(());
 							Ok(())
 						}
@@ -411,6 +445,13 @@ impl ProfileStateSender {
 		let (tx, rx) = oneshot::channel();
 		self.tx
 			.send(ProfileThreadCommand::GetState(tx))
+			.context("failed to contact task")?;
+		rx.await.context("failed to contact task")
+	}
+	pub(super) async fn take_ppd_state(&self) -> Result<PpdState> {
+		let (tx, rx) = oneshot::channel();
+		self.tx
+			.send(ProfileThreadCommand::TakePpdState(tx))
 			.context("failed to contact task")?;
 		rx.await.context("failed to contact task")
 	}

@@ -114,7 +114,7 @@ impl PowerProfiles {
 			application_id,
 			sender: sender.to_owned().into(),
 		});
-		self.refresh(&emitter, true).await;
+		self.refresh(&emitter, false).await;
 
 		Ok(cookie)
 	}
@@ -151,8 +151,7 @@ impl PowerProfiles {
 			.set_manual_profile(Some(ProfileRef::Ppd(profile)))
 			.await
 			.map_err(failed)?;
-		// The generated setter emits ActiveProfile's change after this call.
-		self.refresh(&emitter, false).await;
+		self.refresh(&emitter, true).await;
 		Ok(())
 	}
 
@@ -221,30 +220,35 @@ impl PowerProfiles {
 }
 
 impl PowerProfiles {
-	async fn refresh(&mut self, emitter: &SignalEmitter<'_>, emit_active_profile: bool) {
-		let state = match self.profile_tx.get_state().await {
+	async fn refresh(&mut self, emitter: &SignalEmitter<'_>, setter_emits_active_profile: bool) {
+		let mut state = match self.profile_tx.take_ppd_state().await {
 			Ok(state) => state,
 			Err(err) => {
 				warn!("failed to read profile task state: {err:#}");
 				return;
 			}
 		};
-		for hold in self.holds.extract_if(.., |hold| {
-			state.holds.iter().find(|x| x.id == hold.id).is_none()
-		}) {
+		for hold in self
+			.holds
+			.extract_if(.., |hold| !state.hold_ids.contains(&hold.id))
+		{
 			let destination = emitter.clone().set_destination(hold.sender.into());
 			if let Err(err) = Self::profile_released(&destination, hold.cookie).await {
 				warn!("failed to emit ProfileReleased: {err:#}");
 			}
 		}
 
-		let active_profile = state.active_ppd.unwrap_or(PpdProfile::Balanced);
-		if self.active_profile != active_profile {
+		if setter_emits_active_profile {
+			// The generated setter emits the final ActiveProfile value after this call.
+			state.profile_changes.pop();
+		}
+		for active_profile in state.profile_changes {
 			self.active_profile = active_profile;
-			if emit_active_profile && let Err(err) = self.active_profile_changed(emitter).await {
+			if let Err(err) = self.active_profile_changed(emitter).await {
 				warn!("failed to emit ActiveProfile change: {err:#}");
 			}
 		}
+		self.active_profile = state.active_profile;
 
 		let cookies: Vec<_> = self.holds.iter().map(|hold| hold.cookie).collect();
 		if self.published_cookies != cookies {
@@ -260,7 +264,7 @@ impl PowerProfiles {
 			return Ok(());
 		}
 		let result = self.profile_tx.remove_holds(ids).await;
-		self.refresh(emitter, true).await;
+		self.refresh(emitter, false).await;
 		result
 	}
 
@@ -290,13 +294,13 @@ pub async fn run(
 	let bus = DBusProxy::new(&conn).await?;
 	let mut disconnected = bus.receive_name_owner_changed_with_args(&[(2, "")]).await?;
 
-	let initial = profile_tx.get_state().await?;
+	let initial = profile_tx.take_ppd_state().await?;
 	conn.object_server()
 		.at(
 			PATH,
 			PowerProfiles {
 				profile_tx,
-				active_profile: initial.active_ppd.unwrap_or(PpdProfile::Balanced),
+				active_profile: initial.active_profile,
 				holds: Vec::new(),
 				published_cookies: Vec::new(),
 			},
@@ -317,7 +321,7 @@ pub async fn run(
 				if !changed {
 					return Ok(());
 				}
-				interface.get_mut().await.refresh(emitter, true).await;
+				interface.get_mut().await.refresh(emitter, false).await;
 			}
 			signal = disconnected.next() => {
 				let args = signal

@@ -46,7 +46,7 @@ enum Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
 	env_logger::builder()
-		.filter_level(LevelFilter::Trace)
+		.filter_level(LevelFilter::Debug)
 		.parse_default_env()
 		.init();
 

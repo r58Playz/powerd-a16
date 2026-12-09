@@ -48,6 +48,8 @@ impl ScmiCpuPolicyInfo {
 		errors.add(sysfs_write(&root.join("scaling_governor"), &self.governor).await);
 		errors.add(sysfs_write(&root.join("scaling_min_freq"), self.min_freq).await);
 		errors.add(sysfs_write(&root.join("scaling_max_freq"), self.max_freq).await);
+		errors.add(sysfs_write(&root.join("scaling_min_freq"), self.min_freq).await);
+		errors.add(sysfs_write(&root.join("scaling_max_freq"), self.max_freq).await);
 
 		errors.finish(&format!("cpu policy {}", self.id))
 	}
@@ -125,10 +127,6 @@ impl ScmiCpuInfo {
 	pub async fn write(&self) -> Result<()> {
 		let mut errors = WriteErrors::default();
 
-		for policy in &self.policies {
-			errors.add(policy.write().await);
-		}
-
 		errors.add(
 			sysfs_write(
 				&PathBuf::from("devices/system/cpu/cpufreq/boost"),
@@ -136,6 +134,10 @@ impl ScmiCpuInfo {
 			)
 			.await,
 		);
+
+		for policy in &self.policies {
+			errors.add(policy.write().await);
+		}
 
 		errors.finish("scmi")
 	}

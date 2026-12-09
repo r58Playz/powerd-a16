@@ -89,12 +89,12 @@ impl Display for DevfreqGpuInfo {
 			f,
 			"Devfreq GPU {}: ({}-{} MHz), {:?} governor, {}-{}MHz -- currently at {}MHz",
 			self.id,
-			self.hw_min_freq / 1000,
-			self.hw_max_freq / 1000,
+			self.hw_min_freq / 1000000,
+			self.hw_max_freq / 1000000,
 			self.governor,
-			self.min_freq / 1000,
-			self.max_freq / 1000,
-			self.current_freq / 1000
+			self.min_freq / 1000000,
+			self.max_freq / 1000000,
+			self.current_freq / 1000000
 		)
 	}
 }
