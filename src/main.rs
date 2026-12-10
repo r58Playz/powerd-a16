@@ -1,12 +1,13 @@
 #![feature(try_blocks)]
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use log::LevelFilter;
 
 use crate::{
+	batmon::sample_battery_usage,
 	daemon::{
 		run,
 		sensors::{Sensors, SensorsInfo},
@@ -14,6 +15,7 @@ use crate::{
 	messaging::{DaemonMessage, send_message},
 };
 
+mod batmon;
 mod daemon;
 mod messaging;
 mod sysfs;
@@ -36,6 +38,11 @@ enum Cli {
 	Restore,
 	/// Dump current info as a configuration
 	Dump,
+	/// Sample PMIC battery
+	SampleBattery {
+		#[clap(default_value_t = 30)]
+		samples: usize,
+	},
 	/// Run daemon
 	Daemon {
 		/// Path to configuration
@@ -69,6 +76,23 @@ async fn main() -> Result<()> {
 				"{}",
 				serde_json::to_string_pretty(&config).context("failed to serialize")?
 			);
+		}
+		Cli::SampleBattery { samples } => {
+			let sampled = sample_battery_usage(Duration::from_secs(1), samples)
+				.await
+				.context("failed to sample")?;
+
+			println!(
+				"Average sampled battery usage: {:.2} W",
+				sampled.average_instantaneous_usage
+			);
+			println!("Battery drained: {:.2} Wh", sampled.used_watt_hours);
+
+			print!("Samples: ");
+			for sample in sampled.samples {
+				print!("{sample:.2} ");
+			}
+			println!();
 		}
 	}
 
