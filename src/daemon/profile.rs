@@ -63,7 +63,7 @@ impl<'de> Deserialize<'de> for ProfileRef {
 }
 
 enum ProfileThreadCommand {
-	ProfileDirChanged,
+	ProfileDirChanged(oneshot::Sender<Result<()>>),
 	BatteryStateChanged(BatteryState),
 	GetState(oneshot::Sender<ProfileTaskState>),
 	TakePpdState(oneshot::Sender<PpdState>),
@@ -146,9 +146,11 @@ impl ProfileState {
 			tx,
 		};
 
-		task.scan_profile_dir()
+		let profiles = task
+			.scan_profile_dir()
 			.await
 			.context("failed to scan profile dir")?;
+		task.update_profiles(profiles);
 
 		let ret = tokio::spawn(task.run());
 
@@ -166,7 +168,7 @@ impl ProfileState {
 		}
 	}
 
-	fn get_profile(&self, profile: &ProfileRef) -> Option<&Profile> {
+	fn get_profile(&self, profile: &ProfileRef) -> Result<&Profile> {
 		let name = match profile {
 			ProfileRef::Name(x) => x,
 			ProfileRef::Ppd(x) => match x {
@@ -176,7 +178,9 @@ impl ProfileState {
 			},
 		};
 
-		self.profiles.get(name)
+		self.profiles
+			.get(name)
+			.with_context(|| format!("no profile found for name {name:?} ({profile:?})"))
 	}
 
 	fn effective_profile(&self) -> &ProfileRef {
@@ -251,8 +255,8 @@ impl ProfileState {
 		}
 	}
 
-	async fn scan_profile_dir(&mut self) -> Result<()> {
-		self.profiles.clear();
+	async fn scan_profile_dir(&mut self) -> Result<HashMap<String, Profile>> {
+		let mut profiles = HashMap::new();
 
 		let mut reader = fs::read_dir(&self.profile_dir)
 			.await
@@ -271,7 +275,12 @@ impl ProfileState {
 			{
 				continue;
 			}
-			if entry.path().file_name().and_then(|x| x.to_str()).is_none_or(|x| !x.ends_with(".profile.json")) {
+			if entry
+				.path()
+				.file_name()
+				.and_then(|x| x.to_str())
+				.is_none_or(|x| !x.ends_with(".profile.json"))
+			{
 				continue;
 			}
 
@@ -282,9 +291,7 @@ impl ProfileState {
 			)
 			.context("failed to parse profile")?;
 
-			if let hash_map::Entry::Vacant(profile_entry) =
-				self.profiles.entry(profile.name.clone())
-			{
+			if let hash_map::Entry::Vacant(profile_entry) = profiles.entry(profile.name.clone()) {
 				profile_entry.insert(profile);
 			} else {
 				warn!(
@@ -294,9 +301,15 @@ impl ProfileState {
 			}
 		}
 
+		Ok(profiles)
+	}
+
+	fn update_profiles(&mut self, profiles: HashMap<String, Profile>) {
+		self.profiles = profiles;
+
 		let mut holds = std::mem::take(&mut self.holds);
 		holds.retain_mut(|hold| {
-			let Some(profile) = self.get_profile(&hold.profile) else {
+			let Ok(profile) = self.get_profile(&hold.profile) else {
 				return false;
 			};
 			hold.priority = profile.priority;
@@ -307,12 +320,10 @@ impl ProfileState {
 		if self
 			.manual
 			.as_ref()
-			.is_some_and(|x| self.get_profile(x).is_none())
+			.is_some_and(|x| self.get_profile(x).is_err())
 		{
 			self.manual = None;
 		}
-
-		Ok(())
 	}
 
 	async fn run(mut self) -> Result<()> {
@@ -321,10 +332,14 @@ impl ProfileState {
 
 		while let Some(ev) = self.rx.recv().await {
 			match ev {
-				ProfileThreadCommand::ProfileDirChanged => {
-					self.scan_profile_dir().await?;
-					self.try_apply_effective_profile().await;
-					self.tx.send_replace(());
+				ProfileThreadCommand::ProfileDirChanged(tx) => {
+					let ret = try {
+						let new_profiles = self.scan_profile_dir().await?;
+						self.update_profiles(new_profiles);
+						self.apply_effective_profile().await?;
+						self.tx.send_replace(());
+					};
+					let _ = tx.send(ret);
 				}
 				ProfileThreadCommand::BatteryStateChanged(state) => {
 					self.battery_state = state;
@@ -337,7 +352,9 @@ impl ProfileState {
 						holds: self.holds.clone(),
 						manual: self.manual.clone(),
 						battery_state: self.battery_state,
-						battery_state_profile: self.battery_state_profile(self.battery_state).clone(),
+						battery_state_profile: self
+							.battery_state_profile(self.battery_state)
+							.clone(),
 					});
 				}
 				ProfileThreadCommand::TakePpdState(tx) => {
@@ -461,10 +478,12 @@ impl ProfileStateSender {
 			.context("failed to contact task")
 	}
 
-	pub fn notify_profile_dir_changed(&self) -> Result<()> {
+	pub async fn notify_profile_dir_changed(&self) -> Result<()> {
+		let (tx, rx) = oneshot::channel();
 		self.tx
-			.send(ProfileThreadCommand::ProfileDirChanged)
-			.context("failed to contact task")
+			.send(ProfileThreadCommand::ProfileDirChanged(tx))
+			.context("failed to contact task")?;
+		rx.await.context("failed to contact task")?
 	}
 
 	pub async fn create_hold(&self, profile: ProfileRef) -> Result<usize> {

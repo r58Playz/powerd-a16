@@ -119,7 +119,13 @@ async fn handle_connection(mut stream: UnixStream, profile_tx: ProfileStateSende
 			}
 		}
 		DaemonMessage::Reload => {
-			let _ = profile_tx.notify_profile_dir_changed();
+			let ret = profile_tx.notify_profile_dir_changed().await;
+			if let Err(err) = ret {
+				stream
+					.write_all(format!("failed to reload profiles: {err:?}\n").as_bytes())
+					.await
+					.context("failed to send response")?;
+			}
 		}
 	}
 
