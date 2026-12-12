@@ -87,6 +87,14 @@ async fn main() -> Result<()> {
 				sampled.average_instantaneous_usage
 			);
 			println!("Battery drained: {:.2} Wh", sampled.used_watt_hours);
+			println!("Battery remaining: {:.2} Wh", sampled.remaining_watt_hours);
+			match sampled.estimated_hours_left() {
+				Some(hours) => {
+					let mins = (hours * 60.0).round() as u64;
+					println!("Estimated time left: {}h {:02}m", mins / 60, mins % 60);
+				}
+				None => println!("Estimated time left: unknown"),
+			}
 
 			print!("Samples: ");
 			for sample in sampled.samples {

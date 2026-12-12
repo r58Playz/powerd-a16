@@ -6,11 +6,21 @@ use tokio::time::interval;
 use crate::sysfs::{sysfs_exists, sysfs_filter, sysfs_read};
 
 const PMIC_NAME: &str = "c448000.spmi:pmic@9:sensor@4700";
+const BATTERY_NAME: &str = "qcom-battmgr-bat";
 
 pub struct SampledBattery {
 	pub samples: Vec<f64>,
 	pub average_instantaneous_usage: f64,
 	pub used_watt_hours: f64,
+	pub remaining_watt_hours: f64,
+}
+
+impl SampledBattery {
+	/// Estimated hours until empty at the average sampled usage
+	pub fn estimated_hours_left(&self) -> Option<f64> {
+		(self.average_instantaneous_usage > 0.0)
+			.then(|| self.remaining_watt_hours / self.average_instantaneous_usage)
+	}
 }
 
 pub async fn sample_battery_usage(duration: Duration, sample_cnt: usize) -> Result<SampledBattery> {
@@ -64,7 +74,17 @@ pub async fn sample_battery_usage(duration: Duration, sample_cnt: usize) -> Resu
 		samples.push(watts);
 	}
 
+	let energy_now = PathBuf::from("class/power_supply")
+		.join(BATTERY_NAME)
+		.join("energy_now");
+	// energy_now is in µWh
+	let remaining_watt_hours = sysfs_read::<f64>(&energy_now)
+		.await
+		.context("failed to read battery energy_now")?
+		/ (1000.0 * 1000.0);
+
 	Ok(SampledBattery {
+		remaining_watt_hours,
 		average_instantaneous_usage: samples.iter().sum::<f64>() / samples.len() as f64,
 		used_watt_hours: samples.iter().map(|x| x * duration_hrs).sum(),
 		samples,
