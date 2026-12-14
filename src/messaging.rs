@@ -13,9 +13,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, Serialize)]
 pub enum DaemonMessage {
 	Info,
-	Apply { name: String },
+	Apply {
+		name: String,
+	},
 	Restore,
 	Reload,
+	SampleBattery {
+		samples: usize,
+		interval_ms: u64,
+		verbose: bool,
+	},
 }
 
 pub fn socket_addr() -> io::Result<SocketAddr> {

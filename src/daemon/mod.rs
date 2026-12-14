@@ -1,4 +1,4 @@
-use std::{os::unix::net::UnixListener as StdUnixListener, path::PathBuf};
+use std::{os::unix::net::UnixListener as StdUnixListener, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use log::{error, warn};
@@ -11,6 +11,7 @@ use tokio::{
 };
 
 use crate::{
+	batmon::sample_battery_usage,
 	daemon::{
 		profile::{DefaultsConfig, PpdConfig, ProfileRef, ProfileState, ProfileStateSender},
 		sensors::SensorsInfo,
@@ -117,6 +118,22 @@ async fn handle_connection(mut stream: UnixStream, profile_tx: ProfileStateSende
 					.await
 					.context("failed to send response")?;
 			}
+		}
+		DaemonMessage::SampleBattery {
+			samples,
+			interval_ms,
+			verbose,
+		} => {
+			// done here and not in the CLI because the SPEL energy counters are root-only
+			let report =
+				match sample_battery_usage(Duration::from_millis(interval_ms), samples).await {
+					Ok(sampled) => sampled.report(verbose),
+					Err(err) => format!("failed to sample battery: {err:#}\n"),
+				};
+			stream
+				.write_all(report.as_bytes())
+				.await
+				.context("failed to send response")?;
 		}
 		DaemonMessage::Reload => {
 			let ret = profile_tx.notify_profile_dir_changed().await;

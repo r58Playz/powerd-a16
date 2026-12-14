@@ -1,13 +1,12 @@
 #![feature(try_blocks)]
 
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use log::LevelFilter;
 
 use crate::{
-	batmon::sample_battery_usage,
 	daemon::{
 		run,
 		sensors::{Sensors, SensorsInfo},
@@ -38,10 +37,16 @@ enum Cli {
 	Restore,
 	/// Dump current info as a configuration
 	Dump,
-	/// Sample PMIC battery
+	/// Sample PMIC battery and per-subsystem power (done by the daemon, it needs root)
 	SampleBattery {
-		#[clap(default_value_t = 30)]
+		#[clap(default_value_t = 100)]
 		samples: usize,
+		/// Time between samples in milliseconds
+		#[clap(short, long, default_value_t = 100)]
+		interval_ms: u64,
+		/// Print every individual battery sample and the peak power of each subsystem
+		#[clap(short, long)]
+		verbose: bool,
 	},
 	/// Run daemon
 	Daemon {
@@ -77,31 +82,15 @@ async fn main() -> Result<()> {
 				serde_json::to_string_pretty(&config).context("failed to serialize")?
 			);
 		}
-		Cli::SampleBattery { samples } => {
-			let sampled = sample_battery_usage(Duration::from_secs(1), samples)
-				.await
-				.context("failed to sample")?;
-
-			println!(
-				"Average sampled battery usage: {:.2} W",
-				sampled.average_instantaneous_usage
-			);
-			println!("Battery drained: {:.2} Wh", sampled.used_watt_hours);
-			println!("Battery remaining: {:.2} Wh", sampled.remaining_watt_hours);
-			match sampled.estimated_hours_left() {
-				Some(hours) => {
-					let mins = (hours * 60.0).round() as u64;
-					println!("Estimated time left: {}h {:02}m", mins / 60, mins % 60);
-				}
-				None => println!("Estimated time left: unknown"),
-			}
-
-			print!("Samples: ");
-			for sample in sampled.samples {
-				print!("{sample:.2} ");
-			}
-			println!();
-		}
+		Cli::SampleBattery {
+			samples,
+			interval_ms,
+			verbose,
+		} => send_message(DaemonMessage::SampleBattery {
+			samples,
+			interval_ms,
+			verbose,
+		})?,
 	}
 
 	Ok(())

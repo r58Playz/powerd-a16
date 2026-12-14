@@ -30,7 +30,8 @@ pub async fn watch_battery(tx: ProfileStateSender) -> Result<()> {
 			false => BatteryState::PluggedIn,
 		};
 
-		tx.set_battery_state(state).context("failed to send battery state")?;
+		tx.set_battery_state(state)
+			.context("failed to send battery state")?;
 	}
 
 	Ok(())
